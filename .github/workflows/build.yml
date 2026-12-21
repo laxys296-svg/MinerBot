@@ -26,3 +26,4 @@ jobs:
         with:
           name: MinerBot-jar
           path: build/libs/*.jar
+        
