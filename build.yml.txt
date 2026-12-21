@@ -1,0 +1,561 @@
+name: Build MinerBot
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Generate project files
+        run: |
+          mkdir -p "$(dirname 'build.gradle')"
+          cat > 'build.gradle' <<'MM_EOF'
+          plugins {
+              id 'fabric-loom' version '1.9.2'
+              id 'maven-publish'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+
+          base { archivesName = project.archives_base_name }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") { expand "version": project.version }
+          }
+
+          java {
+              toolchain.languageVersion = JavaLanguageVersion.of(21)
+              withSourcesJar()
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 21
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'MM_EOF'
+          pluginManagement {
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+              repositories {
+                  maven { url = 'https://maven.fabricmc.net/' }
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'MinerBot'
+          MM_EOF
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'MM_EOF'
+          org.gradle.jvmargs=-Xmx2G
+          org.gradle.parallel=true
+
+          minecraft_version=1.21.4
+          yarn_mappings=1.21.4+build.8
+          loader_version=0.16.10
+          fabric_api_version=0.119.2+1.21.4
+
+          mod_version=0.1.0
+          maven_group=net.minerbot
+          archives_base_name=minerbot
+          MM_EOF
+          mkdir -p "$(dirname '.gitignore')"
+          cat > '.gitignore' <<'MM_EOF'
+          .gradle/
+          build/
+          run/
+          .idea/
+          *.iml
+          .DS_Store
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/resources/fabric.mod.json')"
+          cat > 'src/main/resources/fabric.mod.json' <<'MM_EOF'
+          {
+            "schemaVersion": 1,
+            "id": "minerbot",
+            "version": "${version}",
+            "name": "MinerBot",
+            "description": "Panel y herramientas de asistencia para minería delimitada.",
+            "authors": ["You"],
+            "environment": "client",
+            "entrypoints": {
+              "client": ["net.minerbot.MinerBotClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.16.0",
+              "minecraft": "1.21.4",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/MinerBotClient.java')"
+          cat > 'src/main/java/net/minerbot/MinerBotClient.java' <<'MM_EOF'
+          package net.minerbot;
+
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.minecraft.client.option.KeyBinding;
+          import net.minecraft.client.util.InputUtil;
+          import net.minecraft.text.Text;
+          import org.lwjgl.glfw.GLFW;
+
+          public final class MinerBotClient implements ClientModInitializer {
+              public static final MinerConfig CONFIG = new MinerConfig();
+              public static final MiningRegion REGION = new MiningRegion();
+              public static final BotState STATE = new BotState();
+
+              private KeyBinding openPanel;
+              private KeyBinding markPos1;
+              private KeyBinding markPos2;
+              private KeyBinding toggleBot;
+
+              @Override
+              public void onInitializeClient() {
+                  openPanel = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.minerbot.open_panel", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT,
+                          KeyBinding.MISC_CATEGORY));
+                  markPos1 = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.minerbot.pos1", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F6,
+                          KeyBinding.MISC_CATEGORY));
+                  markPos2 = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.minerbot.pos2", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7,
+                          KeyBinding.MISC_CATEGORY));
+                  toggleBot = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                          "key.minerbot.toggle", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F8,
+                          KeyBinding.MISC_CATEGORY));
+
+                  ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                      while (openPanel.wasPressed()) {
+                          if (client.player != null) client.setScreen(new MinerBotScreen());
+                      }
+                      while (markPos1.wasPressed()) REGION.mark(client, 1);
+                      while (markPos2.wasPressed()) REGION.mark(client, 2);
+                      while (toggleBot.wasPressed()) {
+                          STATE.enabled = !STATE.enabled;
+                          if (client.player != null) client.player.sendMessage(
+                                  Text.literal("MinerBot: " + (STATE.enabled ? "activado" : "detenido")), false);
+                      }
+                      PlayerProtection.tick(client, CONFIG, STATE);
+                      MiningController.tick(client, CONFIG, REGION, STATE);
+                  });
+              }
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/MinerBotScreen.java')"
+          cat > 'src/main/java/net/minerbot/MinerBotScreen.java' <<'MM_EOF'
+          package net.minerbot;
+
+          import net.minecraft.client.gui.DrawContext;
+          import net.minecraft.client.gui.screen.Screen;
+          import net.minecraft.client.gui.widget.ButtonWidget;
+          import net.minecraft.text.Text;
+
+          public final class MinerBotScreen extends Screen {
+              public MinerBotScreen() { super(Text.literal("MinerBot Control")); }
+
+              @Override
+              protected void init() {
+                  int cx = this.width / 2;
+                  int y = this.height / 2 - 65;
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Marcar esquina 1 (F6)"),
+                          b -> MinerBotClient.REGION.mark(client, 1))
+                          .dimensions(cx - 100, y, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Marcar esquina 2 (F7)"),
+                          b -> MinerBotClient.REGION.mark(client, 2))
+                          .dimensions(cx - 100, y + 25, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal(
+                          MinerBotClient.STATE.enabled ? "Detener bot (F8)" : "Activar bot (F8)"),
+                          b -> {
+                              MinerBotClient.STATE.enabled = !MinerBotClient.STATE.enabled;
+                              MinerBotClient.STATE.status = MinerBotClient.STATE.enabled ? "Activo" : "Detenido";
+                              clearAndInit();
+                          }).dimensions(cx - 100, y + 50, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Borrar región"),
+                          b -> MinerBotClient.REGION.clear())
+                          .dimensions(cx - 100, y + 75, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal(
+                          MinerBotClient.CONFIG.mineOnlyOres ? "Minar: solo minerales" : "Minar: todo"),
+                          b -> {
+                              MinerBotClient.CONFIG.mineOnlyOres = !MinerBotClient.CONFIG.mineOnlyOres;
+                              clearAndInit();
+                          }).dimensions(cx - 100, y + 100, 200, 20).build());
+
+                  addDrawableChild(ButtonWidget.builder(Text.literal("Cerrar"),
+                          b -> close()).dimensions(cx - 100, y + 125, 200, 20).build());
+              }
+
+              @Override
+              public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+                  renderBackground(context, mouseX, mouseY, delta);
+                  super.render(context, mouseX, mouseY, delta);
+                  context.drawCenteredTextWithShadow(textRenderer, title, width / 2, height / 2 - 95, 0xFFFFFF);
+                  String region = MinerBotClient.REGION.isComplete()
+                          ? MinerBotClient.REGION.sizeX() + " × " + MinerBotClient.REGION.sizeY()
+                              + " × " + MinerBotClient.REGION.sizeZ()
+                          : "Sin delimitar";
+                  context.drawCenteredTextWithShadow(textRenderer, "Región: " + region,
+                          width / 2, height / 2 + 90, 0xCCCCCC);
+                  context.drawCenteredTextWithShadow(textRenderer, "Estado: " + MinerBotClient.STATE.status,
+                          width / 2, height / 2 + 104, 0xCCCCCC);
+              }
+
+              @Override
+              public boolean shouldPause() { return false; }
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/MinerConfig.java')"
+          cat > 'src/main/java/net/minerbot/MinerConfig.java' <<'MM_EOF'
+          package net.minerbot;
+
+          public final class MinerConfig {
+              public boolean detectAnyPlayer = true;
+              public String proximityCommand = "home sly"; // Sin /: Minecraft lo envía como comando.
+              public double detectionRadius = 8.0;
+              public long cooldownTicks = 20L * 30L;
+              public boolean resumeAfterThreat = true;
+              public boolean mineOnlyOres = false;
+              public double reach = 4.5;
+              public float minHealth = 8.0f;
+              public int stuckTicks = 20 * 30;
+              public int sectionSize = 5;
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/MiningRegion.java')"
+          cat > 'src/main/java/net/minerbot/MiningRegion.java' <<'MM_EOF'
+          package net.minerbot;
+
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.hit.BlockHitResult;
+          import net.minecraft.util.hit.HitResult;
+
+          public final class MiningRegion {
+              private BlockPos pos1;
+              private BlockPos pos2;
+
+              public void mark(MinecraftClient client, int which) {
+                  if (client.player == null || client.crosshairTarget == null
+                          || client.crosshairTarget.getType() != HitResult.Type.BLOCK) {
+                      if (client.player != null) client.player.sendMessage(
+                              Text.literal("MinerBot: apunta a un bloque para marcar la esquina."), false);
+                      return;
+                  }
+
+                  BlockPos hit = ((BlockHitResult) client.crosshairTarget).getBlockPos().toImmutable();
+                  if (which == 1) pos1 = hit; else pos2 = hit;
+
+                  client.player.sendMessage(Text.literal("MinerBot: esquina " + which + " = "
+                          + hit.getX() + ", " + hit.getY() + ", " + hit.getZ()), false);
+                  if (isComplete()) {
+                      client.player.sendMessage(Text.literal("Región definida: "
+                              + sizeX() + " × " + sizeY() + " × " + sizeZ() + " bloques."), false);
+                  }
+              }
+
+              public boolean isComplete() { return pos1 != null && pos2 != null; }
+              public BlockPos getMin() {
+                  if (!isComplete()) return BlockPos.ORIGIN;
+                  return new BlockPos(Math.min(pos1.getX(), pos2.getX()),
+                          Math.min(pos1.getY(), pos2.getY()), Math.min(pos1.getZ(), pos2.getZ()));
+              }
+              public BlockPos getMax() {
+                  if (!isComplete()) return BlockPos.ORIGIN;
+                  return new BlockPos(Math.max(pos1.getX(), pos2.getX()),
+                          Math.max(pos1.getY(), pos2.getY()), Math.max(pos1.getZ(), pos2.getZ()));
+              }
+              public int sizeX() { return isComplete() ? getMax().getX() - getMin().getX() + 1 : 0; }
+              public int sizeY() { return isComplete() ? getMax().getY() - getMin().getY() + 1 : 0; }
+              public int sizeZ() { return isComplete() ? getMax().getZ() - getMin().getZ() + 1 : 0; }
+              public void clear() { pos1 = null; pos2 = null; }
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/BotState.java')"
+          cat > 'src/main/java/net/minerbot/BotState.java' <<'MM_EOF'
+          package net.minerbot;
+
+          public final class BotState {
+              public boolean enabled = false;
+              public boolean pausedForPlayer = false;
+              public long nextAllowedCommandTick = 0;
+              public String status = "Detenido";
+              public int currentLayer = 0;
+              public int currentSection = 0;
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/PlayerProtection.java')"
+          cat > 'src/main/java/net/minerbot/PlayerProtection.java' <<'MM_EOF'
+          package net.minerbot;
+
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.entity.player.PlayerEntity;
+
+          public final class PlayerProtection {
+              private PlayerProtection() {}
+
+              public static void tick(MinecraftClient client, MinerConfig config, BotState state) {
+                  if (!state.enabled || client.player == null || client.world == null) return;
+
+                  long tick = client.world.getTime();
+                  boolean nearby = client.world.getPlayers().stream()
+                          .filter(p -> p != client.player)
+                          .anyMatch(p -> p.squaredDistanceTo(client.player)
+                                  <= config.detectionRadius * config.detectionRadius);
+
+                  if (nearby && !state.pausedForPlayer && tick >= state.nextAllowedCommandTick) {
+                      state.pausedForPlayer = true;
+                      state.status = "Jugador detectado";
+                      state.enabled = false; // Detiene las acciones del bot antes de ejecutar el comando.
+                      client.getNetworkHandler().sendChatCommand(config.proximityCommand.startsWith("/")
+                              ? config.proximityCommand.substring(1) : config.proximityCommand);
+                      state.nextAllowedCommandTick = tick + config.cooldownTicks;
+                  } else if (!nearby && state.pausedForPlayer && config.resumeAfterThreat) {
+                      state.pausedForPlayer = false;
+                      state.status = "Esperando reactivación segura";
+                      // No se reactiva automáticamente: evita que el bot se mueva/miné sin verificar la zona.
+                  }
+              }
+          }
+          MM_EOF
+          mkdir -p "$(dirname 'src/main/java/net/minerbot/MiningController.java')"
+          cat > 'src/main/java/net/minerbot/MiningController.java' <<'MM_EOF'
+          package net.minerbot;
+
+          import net.minecraft.block.BlockState;
+          import net.minecraft.client.MinecraftClient;
+          import net.minecraft.client.network.ClientPlayerEntity;
+          import net.minecraft.fluid.FluidState;
+          import net.minecraft.registry.Registries;
+          import net.minecraft.registry.tag.FluidTags;
+          import net.minecraft.text.Text;
+          import net.minecraft.util.Hand;
+          import net.minecraft.util.math.BlockPos;
+          import net.minecraft.util.math.Direction;
+          import net.minecraft.util.math.Vec3d;
+
+          public final class MiningController {
+              private static boolean wasEnabled = false;
+              private static BlockPos target = null;
+              private static int layerY = 0;
+              private static int sectionIdx = 0;
+              private static int idleTicks = 0;
+              private static final int[] sec = new int[4]; // x0, x1, z0, z1 de la sección actual
+
+              private MiningController() {}
+
+              public static void tick(MinecraftClient client, MinerConfig cfg, MiningRegion region, BotState state) {
+                  ClientPlayerEntity player = client.player;
+                  if (!state.enabled || player == null || client.world == null || client.interactionManager == null) {
+                      if (wasEnabled) { releaseKeys(client); wasEnabled = false; target = null; }
+                      return;
+                  }
+                  if (!region.isComplete()) {
+                      say(client, "MinerBot: marca primero las dos esquinas (F6 y F7).");
+                      stop(client, state, "Sin región");
+                      return;
+                  }
+                  if (!wasEnabled) {
+                      wasEnabled = true;
+                      layerY = region.getMax().getY();
+                      sectionIdx = 0;
+                      target = null; idleTicks = 0;
+                  }
+                  if (player.getHealth() < cfg.minHealth) {
+                      say(client, "MinerBot: vida baja, bot detenido.");
+                      stop(client, state, "Vida baja");
+                      return;
+                  }
+                  if (!advanceSection(client, cfg, region)) {
+                      say(client, "MinerBot: región terminada.");
+                      stop(client, state, "Terminado");
+                      return;
+                  }
+                  state.currentLayer = layerY;
+                  state.currentSection = sectionIdx;
+
+                  if (target != null && (!isCandidate(client, cfg, region, target) || !inSection(target)
+                          || eye(player).distanceTo(Vec3d.ofCenter(target)) > cfg.reach)) target = null;
+                  if (target == null) target = findInReach(client, cfg, region, player);
+
+                  if (target != null) {
+                      releaseKeys(client);
+                      lookAt(player, Vec3d.ofCenter(target));
+                      Vec3d d = eye(player).subtract(Vec3d.ofCenter(target));
+                      Direction face = Direction.getFacing(d.x, d.y, d.z);
+                      client.interactionManager.updateBlockBreakingProgress(target, face);
+                      player.swingHand(Hand.MAIN_HAND);
+                      state.status = "Minando capa " + layerY;
+                      idleTicks = 0;
+                      return;
+                  }
+
+                  BlockPos walk = findSectionTarget(client, cfg, region, player);
+                  if (walk != null) {
+                      state.status = "Caminando";
+                      Vec3d to = Vec3d.ofCenter(walk);
+                      lookAt(player, new Vec3d(to.x, player.getEyeY(), to.z));
+                      client.options.forwardKey.setPressed(true);
+                      client.options.jumpKey.setPressed(player.horizontalCollision || to.y > player.getY() + 1);
+                  } else {
+                      releaseKeys(client);
+                  }
+                  if (++idleTicks > cfg.stuckTicks) {
+                      say(client, "MinerBot: atascado, bot detenido.");
+                      stop(client, state, "Atascado");
+                  }
+              }
+
+              // Busca la siguiente sección de la capa actual que tenga bloques; baja de capa si se acabaron.
+              private static boolean advanceSection(MinecraftClient client, MinerConfig cfg, MiningRegion region) {
+                  BlockPos min = region.getMin(), max = region.getMax();
+                  int size = Math.max(1, cfg.sectionSize);
+                  int nx = (region.sizeX() + size - 1) / size;
+                  int nz = (region.sizeZ() + size - 1) / size;
+                  int total = nx * nz;
+                  for (int guard = 0; guard < 200; guard++) {
+                      if (layerY < min.getY()) return false;
+                      if (sectionIdx >= total) { layerY--; sectionIdx = 0; continue; }
+                      int row = sectionIdx / nx;
+                      int col = sectionIdx % nx;
+                      if (row % 2 == 1) col = nx - 1 - col;
+                      sec[0] = min.getX() + col * size;
+                      sec[1] = Math.min(max.getX(), sec[0] + size - 1);
+                      sec[2] = min.getZ() + row * size;
+                      sec[3] = Math.min(max.getZ(), sec[2] + size - 1);
+                      if (sectionHasWork(client, cfg, region)) return true;
+                      sectionIdx++;
+                  }
+                  return true;
+              }
+
+              private static boolean sectionHasWork(MinecraftClient client, MinerConfig cfg, MiningRegion region) {
+                  for (int x = sec[0]; x <= sec[1]; x++)
+                      for (int z = sec[2]; z <= sec[3]; z++)
+                          if (isCandidate(client, cfg, region, new BlockPos(x, layerY, z))) return true;
+                  return false;
+              }
+
+              private static boolean inSection(BlockPos p) {
+                  return p.getY() == layerY && p.getX() >= sec[0] && p.getX() <= sec[1]
+                          && p.getZ() >= sec[2] && p.getZ() <= sec[3];
+              }
+
+              private static BlockPos findInReach(MinecraftClient client, MinerConfig cfg, MiningRegion region, ClientPlayerEntity p) {
+                  Vec3d eye = eye(p);
+                  BlockPos best = null;
+                  double bestDist = Double.MAX_VALUE;
+                  for (int x = sec[0]; x <= sec[1]; x++) {
+                      for (int z = sec[2]; z <= sec[3]; z++) {
+                          BlockPos pos = new BlockPos(x, layerY, z);
+                          if (!isCandidate(client, cfg, region, pos)) continue;
+                          double dist = eye.distanceTo(Vec3d.ofCenter(pos));
+                          if (dist > cfg.reach) continue;
+                          if (dist < bestDist) { best = pos; bestDist = dist; }
+                      }
+                  }
+                  return best;
+              }
+
+              private static BlockPos findSectionTarget(MinecraftClient client, MinerConfig cfg, MiningRegion region, ClientPlayerEntity p) {
+                  BlockPos best = null;
+                  double bestDist = Double.MAX_VALUE;
+                  for (int x = sec[0]; x <= sec[1]; x++) {
+                      for (int z = sec[2]; z <= sec[3]; z++) {
+                          BlockPos pos = new BlockPos(x, layerY, z);
+                          if (!isCandidate(client, cfg, region, pos)) continue;
+                          double dist = pos.getSquaredDistance(p.getPos());
+                          if (dist < bestDist) { best = pos; bestDist = dist; }
+                      }
+                  }
+                  return best;
+              }
+
+              private static boolean isCandidate(MinecraftClient client, MinerConfig cfg, MiningRegion region, BlockPos pos) {
+                  BlockPos min = region.getMin(), max = region.getMax();
+                  if (pos.getX() < min.getX() || pos.getX() > max.getX()
+                          || pos.getY() < min.getY() || pos.getY() > max.getY()
+                          || pos.getZ() < min.getZ() || pos.getZ() > max.getZ()) return false;
+                  BlockState st = client.world.getBlockState(pos);
+                  if (st.isAir() || !st.getFluidState().isEmpty()) return false;
+                  if (st.getHardness(client.world, pos) < 0) return false;
+                  if (cfg.mineOnlyOres) {
+                      String id = Registries.BLOCK.getId(st.getBlock()).getPath();
+                      if (!id.endsWith("_ore") && !id.equals("ancient_debris")) return false;
+                  }
+                  for (Direction dir : Direction.values()) {
+                      FluidState f = client.world.getFluidState(pos.offset(dir));
+                      if (f.isIn(FluidTags.LAVA)) return false;
+                  }
+                  BlockPos feet = client.player.getBlockPos();
+                  if (pos.getX() == feet.getX() && pos.getZ() == feet.getZ() && pos.getY() == feet.getY() - 1) {
+                      if (!client.world.getFluidState(pos.down()).isEmpty()) return false;
+                  }
+                  return true;
+              }
+
+              private static Vec3d eye(ClientPlayerEntity p) { return p.getEyePos(); }
+
+              private static void lookAt(ClientPlayerEntity p, Vec3d t) {
+                  Vec3d e = eye(p);
+                  double dx = t.x - e.x, dy = t.y - e.y, dz = t.z - e.z;
+                  p.setYaw((float) Math.toDegrees(Math.atan2(dz, dx)) - 90f);
+                  p.setPitch((float) -Math.toDegrees(Math.atan2(dy, Math.sqrt(dx * dx + dz * dz))));
+              }
+
+              private static void releaseKeys(MinecraftClient client) {
+                  client.options.forwardKey.setPressed(false);
+                  client.options.jumpKey.setPressed(false);
+              }
+
+              private static void stop(MinecraftClient client, BotState state, String status) {
+                  state.enabled = false;
+                  state.status = status;
+                  releaseKeys(client);
+                  wasEnabled = false;
+                  target = null;
+              }
+
+              private static void say(MinecraftClient client, String msg) {
+                  if (client.player != null) client.player.sendMessage(Text.literal(msg), false);
+              }
+          }
+          MM_EOF
+      - name: Build mod
+        run: gradle build
+      - name: Upload JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: MinerBot-jar
+          path: build/libs/*.jar
